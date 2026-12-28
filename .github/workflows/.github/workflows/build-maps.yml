@@ -1,0 +1,114 @@
+name: Saathi maps (mahine me ek baar)
+
+# Har mahine ki 1 tarikh ko Protomaps (OpenStreetMap) se har rajya ka offline map banata hai
+# aur is repo ke Releases me rakhta hai. Haath se chalana ho: Actions -> Saathi maps -> Run workflow.
+on:
+  schedule:
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.p.outputs.tag }}
+      build: ${{ steps.p.outputs.build }}
+    steps:
+      - id: p
+        run: |
+          set -e
+          build=""
+          for i in 0 1 2 3 4 5 6; do
+            d=$(date -u -d "-$i day" +%Y%m%d)
+            if curl -sfI "https://build.protomaps.com/$d.pmtiles" >/dev/null; then build=$d; break; fi
+          done
+          [ -n "$build" ] || { echo "Protomaps ka koi taza build nahi mila"; exit 1; }
+          tag="maps-$(date -u +%Y-%m-%d)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --prerelease --title "Maps $build" --notes "Protomaps build $build. Data: (c) OpenStreetMap contributors (ODbL)."
+
+  extract:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {code: AP, bbox: "76.7,12.6,84.8,19.9"}
+          - {code: AR, bbox: "91.6,26.6,97.4,29.5"}
+          - {code: AS, bbox: "89.7,24.1,96.0,28.2"}
+          - {code: BR, bbox: "83.3,24.3,88.3,27.5"}
+          - {code: CG, bbox: "80.2,17.8,84.4,24.1"}
+          - {code: GA, bbox: "73.7,14.9,74.3,15.8"}
+          - {code: GJ, bbox: "68.1,20.1,74.5,24.7"}
+          - {code: HR, bbox: "74.4,27.6,77.6,30.9"}
+          - {code: HP, bbox: "75.6,30.4,79.0,33.3"}
+          - {code: JH, bbox: "83.3,21.9,87.9,25.4"}
+          - {code: KA, bbox: "74.0,11.6,78.6,18.5"}
+          - {code: KL, bbox: "74.8,8.2,77.5,12.8"}
+          - {code: MP, bbox: "74.0,21.0,82.8,26.9"}
+          - {code: MH, bbox: "72.6,15.6,80.9,22.1"}
+          - {code: MN, bbox: "93.0,23.8,94.8,25.7"}
+          - {code: ML, bbox: "89.8,25.0,92.8,26.2"}
+          - {code: MZ, bbox: "92.2,21.9,93.5,24.6"}
+          - {code: NL, bbox: "93.3,25.2,95.3,27.1"}
+          - {code: OD, bbox: "81.3,17.8,87.5,22.6"}
+          - {code: PB, bbox: "73.9,29.5,77.0,32.6"}
+          - {code: RJ, bbox: "69.5,23.0,78.3,30.2"}
+          - {code: SK, bbox: "88.0,27.0,88.9,28.2"}
+          - {code: TN, bbox: "76.2,8.0,80.4,13.6"}
+          - {code: TS, bbox: "77.2,15.8,81.8,19.9"}
+          - {code: TR, bbox: "91.1,22.9,92.4,24.6"}
+          - {code: UP, bbox: "77.0,23.8,84.7,30.5"}
+          - {code: UK, bbox: "77.5,28.7,81.1,31.5"}
+          - {code: WB, bbox: "85.8,21.5,89.9,27.3"}
+          - {code: AN, bbox: "92.2,6.7,94.3,13.7"}
+          - {code: CH, bbox: "76.65,30.65,76.9,30.8"}
+          - {code: DN, bbox: "72.7,20.0,73.3,20.5"}
+          - {code: DL, bbox: "76.8,28.4,77.4,28.9"}
+          - {code: JK, bbox: "73.0,32.2,75.7,34.6"}
+          - {code: LA, bbox: "75.3,32.3,80.3,36.0"}
+          - {code: LD, bbox: "71.6,8.0,74.0,12.4"}
+          - {code: PY, bbox: "79.7,11.8,79.9,12.0"}
+    steps:
+      - name: pmtiles tool
+        run: |
+          gh release download -R protomaps/go-pmtiles --pattern '*Linux_x86_64.tar.gz' --dir .
+          tar -xzf ./*Linux_x86_64.tar.gz pmtiles
+          ./pmtiles version
+      - name: ${{ matrix.code }} ka map nikalo
+        run: |
+          ./pmtiles extract "https://build.protomaps.com/${{ needs.prepare.outputs.build }}.pmtiles" "${{ matrix.code }}.pmtiles" --bbox="${{ matrix.bbox }}" --maxzoom=14
+          ls -la "${{ matrix.code }}.pmtiles"
+      - name: Release me daalo
+        run: gh release upload "${{ needs.prepare.outputs.tag }}" "${{ matrix.code }}.pmtiles" -R "$GITHUB_REPOSITORY" --clobber
+
+  finish:
+    needs: [prepare, extract]
+    if: ${{ always() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: manifest banao aur release pakka karo
+        run: |
+          tag="${{ needs.prepare.outputs.tag }}"
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets > a.json
+          python3 - <<'PY'
+          import json
+          a = json.load(open('a.json'))['assets']
+          files = {x['name'][:-8]: {'file': x['name'], 'size': x['size']} for x in a if x['name'].endswith('.pmtiles')}
+          m = {'build': '${{ needs.prepare.outputs.build }}', 'tag': '${{ needs.prepare.outputs.tag }}', 'files': files}
+          json.dump(m, open('manifest.json', 'w'))
+          print(len(files), 'rajya taiyar')
+          PY
+          gh release upload "$tag" manifest.json -R "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --prerelease=false --latest
